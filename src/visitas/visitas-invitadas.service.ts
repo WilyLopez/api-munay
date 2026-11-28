@@ -97,6 +97,10 @@ export class VisitasInvitadasService {
         create: { tokenHash: hash, ...datos },
         update: datos,
       });
+      await tx.codigoVisita.update({
+        where: { id: codigo.id },
+        data: { usadoEn: new Date() },
+      });
       return {
         estado: 'ubicacion',
         destino: codigo.destino,

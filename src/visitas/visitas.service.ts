@@ -14,8 +14,8 @@ import type { Prisma } from '../generated/prisma/client.js';
 import { ServicioPrisma } from '../prisma/prisma.service.js';
 import { RADIO_VISITA_METROS, validarGeocerca } from './geocerca.js';
 
-const VIGENCIA_MS = 60_000;
-const VIGENCIA_PERMISO_MS = 5 * 60_000;
+export const VIGENCIA_MS = 15 * 60_000;
+export const VIGENCIA_PERMISO_MS = 5 * 60_000;
 const PREFIJO = 'munay:visita:';
 const FORMATO_CODIGO =
   /^munay:visita:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
@@ -169,14 +169,18 @@ export class VisitasService {
     });
   }
 
-  async consultarPantallaPublica(slug: string) {
+  async consultarPantallaPublica(slug: string, codigoId?: string) {
     const destino = await this.prisma.cliente.destino.findFirst({
       where: { slug, estadoEditorial: 'publicada' },
       select: camposDestino,
     });
     if (!destino)
       throw new NotFoundException('El atractivo no está disponible.');
-    const codigo = await this.obtenerCodigoPantalla(destino.id, false);
+    const codigo = await this.obtenerCodigoPantalla(
+      destino.id,
+      Boolean(codigoId),
+      codigoId,
+    );
     return {
       destino,
       codigo: {
@@ -405,6 +409,10 @@ export class VisitasService {
             ...datosPermiso,
             venceEn: new Date(ahora.getTime() + VIGENCIA_PERMISO_MS),
           },
+        });
+        await transaccion.codigoVisita.update({
+          where: { id: codigo.id },
+          data: { usadoEn: ahora },
         });
       }
       return {

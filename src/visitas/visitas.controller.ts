@@ -26,8 +26,14 @@ export class VisitasController {
 
   @Get('pantalla/:slug')
   @Header('Cache-Control', 'no-store')
-  pantallaPublica(@Param('slug') slug: string) {
-    return this.visitas.consultarPantallaPublica(slug);
+  pantallaPublica(
+    @Param('slug') slug: string,
+    @Query('codigoId') codigoId?: string,
+  ) {
+    return this.visitas.consultarPantallaPublica(
+      slug,
+      typeof codigoId === 'string' ? codigoId : undefined,
+    );
   }
 
   @Get('administracion')

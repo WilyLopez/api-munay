@@ -34,7 +34,7 @@ function preparar() {
 describe('Moderación US-15', () => {
   it('rechaza consultas y decisiones de visitantes y encargados', async () => {
     const { servicio, cliente } = preparar();
-    for (const rol of ['USUARIO', 'ADMIN'] as const) {
+    for (const rol of ['TURISTA', 'ADMIN_DESTINO'] as const) {
       await expect(
         servicio.listar({ ...perfil, rol }, false, 1),
       ).rejects.toThrow();
