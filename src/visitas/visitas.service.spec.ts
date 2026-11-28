@@ -325,7 +325,13 @@ describe('Pantalla pública del QR', () => {
     const resultado = await servicio.consultarPantallaPublica(destino.slug);
     expect(cliente.destino.findFirst).toHaveBeenCalledWith({
       where: { slug: destino.slug, estadoEditorial: 'publicada' },
-      select: { id: true, nombre: true, slug: true },
+      select: {
+        id: true,
+        nombre: true,
+        slug: true,
+        imagenUrl: true,
+        informacion: true,
+      },
     });
     expect(resultado.codigo.id).toBe(vigente.id);
     expect(resultado).not.toHaveProperty('recientes');

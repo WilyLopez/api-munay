@@ -20,7 +20,13 @@ const PREFIJO = 'munay:visita:';
 const FORMATO_CODIGO =
   /^munay:visita:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 const TAMANO_PAGINA = 25;
-const camposDestino = { id: true, nombre: true, slug: true } as const;
+const camposDestino = {
+  id: true,
+  nombre: true,
+  slug: true,
+  imagenUrl: true,
+  informacion: true,
+} as const;
 const camposVisita = { id: true, verificadaEn: true } as const;
 
 export function comprobarVigencia(
@@ -466,6 +472,53 @@ export class VisitasService {
         where: { codigoId_usuarioId: permisoId },
       });
       return { visita, destino, geocerca, yaVerificada: false };
+    });
+  }
+
+  async guardarConfig3d(
+    perfil: Perfil,
+    slug: string,
+    entrada: unknown,
+  ) {
+    const destino = await this.obtenerDestinoAdministrado(perfil, slug);
+    const config =
+      entrada && typeof entrada === 'object' && !Array.isArray(entrada)
+        ? (entrada as Record<string, unknown>)
+        : {};
+    const actual = await this.prisma.cliente.destino.findUnique({
+      where: { id: destino.id },
+      select: { informacion: true },
+    });
+    const infoActual =
+      actual?.informacion &&
+      typeof actual.informacion === 'object' &&
+      !Array.isArray(actual.informacion)
+        ? (actual.informacion as Record<string, unknown>)
+        : {};
+    const camposPermitidos = [
+      'tituloQr3d',
+      'propositoQr3d',
+      'enlaceQr3d',
+      'imagen3dUrl',
+      'modelo3dUrl',
+      'estilo3d',
+      'color3d',
+      'estrategia3d',
+    ];
+    const nuevaInfo: Record<string, unknown> = { ...infoActual };
+    for (const clave of camposPermitidos) {
+      if (config[clave] !== undefined) {
+        const val = config[clave];
+        if (val === null || val === '') {
+          delete nuevaInfo[clave];
+        } else if (typeof val === 'string') {
+          nuevaInfo[clave] = val.trim().slice(0, 1000);
+        }
+      }
+    }
+    await this.prisma.cliente.destino.update({
+      where: { id: destino.id },
+      data: { informacion: nuevaInfo as Prisma.InputJsonObject },
     });
   }
 }
