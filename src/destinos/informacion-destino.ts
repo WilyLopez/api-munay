@@ -62,6 +62,10 @@ const campos = [
   ['aviso', 'Mensaje para visitantes', 800, 'area'],
   ['avisoDesde', 'Fecha de inicio', 10, 'date'],
   ['avisoHasta', 'Fecha de fin', 10, 'date'],
+  ['modelo3dUrl', 'Modelo 3D oficial (.glb)', 1000, 'url'],
+  ['estilo3d', 'Estilo 3D', 40],
+  ['color3d', 'Color temático 3D', 30],
+  ['estrategia3d', 'Estrategia de rotación 3D', 40],
 ] as const;
 const opciones: Record<string, string[]> = {
   condicion: ['abierto', 'cerrado', 'restringido'],
