@@ -504,6 +504,12 @@ export class VisitasService {
       'estilo3d',
       'color3d',
       'estrategia3d',
+      'luzPreset',
+      'sunAzimuth',
+      'sunElevation',
+      'sunIntensity',
+      'ambientIntensity',
+      'exposure',
     ];
     const nuevaInfo: Record<string, unknown> = { ...infoActual };
     for (const clave of camposPermitidos) {
@@ -511,8 +517,15 @@ export class VisitasService {
         const val = config[clave];
         if (val === null || val === '') {
           delete nuevaInfo[clave];
+        } else if (typeof val === 'number') {
+          nuevaInfo[clave] = Number.isFinite(val) ? val : 0;
         } else if (typeof val === 'string') {
-          nuevaInfo[clave] = val.trim().slice(0, 1000);
+          const num = Number(val);
+          if (['sunAzimuth', 'sunElevation', 'sunIntensity', 'ambientIntensity', 'exposure'].includes(clave) && !isNaN(num)) {
+            nuevaInfo[clave] = num;
+          } else {
+            nuevaInfo[clave] = val.trim().slice(0, 1000);
+          }
         }
       }
     }
