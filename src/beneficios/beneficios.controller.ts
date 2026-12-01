@@ -25,6 +25,14 @@ export class BeneficiosController {
     private readonly auth: AutenticacionService,
     private readonly beneficios: BeneficiosService,
   ) {}
+  @Get('publicos/:slug')
+  @Header(
+    'Cache-Control',
+    'public, max-age=60, s-maxage=60, stale-while-revalidate=300',
+  )
+  listarPublicos(@Param('slug') slug: string) {
+    return this.beneficios.listarPublicosPorDestino(slug);
+  }
   @Get()
   @Header('Cache-Control', 'private, no-store')
   async listar(

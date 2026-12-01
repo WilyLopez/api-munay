@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ServicioPrisma } from '../prisma/prisma.service.js';
-import { VisitasService } from './visitas.service.js';
+import { VisitasService, VIGENCIA_MS } from './visitas.service.js';
 
 const destino = { id: 'destino-id', nombre: 'Túcume', slug: 'tucume' };
 const encargado = { id: 'encargado-id', rol: 'ADMIN_DESTINO' } as const;
@@ -47,12 +47,62 @@ describe('Renovación del QR del destino', () => {
     expect(resultado.codigo.id).toBe(nuevo.id);
   });
 
-  it('genera el nuevo QR con exactamente sesenta segundos de vigencia', async () => {
+  it('genera el nuevo QR con vigencia de respaldo de seguridad', async () => {
     const { servicio, codigos } = prepararServicio();
     codigos.findFirst.mockResolvedValue(null);
     await servicio.sincronizar(encargado, destino.slug, false);
     const { creadoEn, venceEn } = codigos.create.mock.calls[0][0].data;
-    expect(venceEn.getTime() - creadoEn.getTime()).toBe(60000);
+    expect(venceEn.getTime() - creadoEn.getTime()).toBe(VIGENCIA_MS);
+  });
+
+  it('respeta duracionQrSegundos configurada en el destino y renueva códigos sin escanear al cambiarla', async () => {
+    const codigos = {
+      findFirst: vi.fn().mockResolvedValue(null),
+      update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      create: vi.fn().mockImplementation(({ data }: { data: { creadoEn: Date; venceEn: Date } }) => ({
+        id: 'qr-custom-duracion',
+        ...data,
+      })),
+    };
+    const cliente = {
+      destino: {
+        findFirst: vi.fn().mockResolvedValue({
+          ...destino,
+          informacion: { duracionQrSegundos: 45 },
+        }),
+        findUnique: vi.fn().mockResolvedValue({
+          informacion: { duracionQrSegundos: 900 },
+        }),
+        update: vi.fn().mockResolvedValue({}),
+        count: vi.fn().mockResolvedValue(1),
+      },
+      codigoVisita: codigos,
+      visitaVerificada: {
+        findMany: vi.fn().mockResolvedValue([]),
+        count: vi.fn().mockResolvedValue(0),
+      },
+      $transaction: <T>(accion: (tx: unknown) => Promise<T>) =>
+        accion({ $queryRaw: vi.fn(), codigoVisita: codigos }),
+    };
+    const servicio = new VisitasService({ cliente } as unknown as ServicioPrisma);
+    await servicio.sincronizar(encargado, destino.slug, false);
+    const creado = codigos.create.mock.calls[0][0].data;
+    expect(creado.venceEn.getTime() - creado.creadoEn.getTime()).toBe(45_000);
+
+    await servicio.guardarConfig3d(encargado, destino.slug, {
+      duracionQrSegundos: 60,
+    });
+    expect(cliente.destino.update).toHaveBeenCalledWith({
+      where: { id: destino.id },
+      data: {
+        informacion: expect.objectContaining({ duracionQrSegundos: 60 }),
+      },
+    });
+    expect(codigos.updateMany).toHaveBeenCalledWith({
+      where: { destinoId: destino.id, usadoEn: null, anuladoEn: null },
+      data: { anuladoEn: expect.any(Date) },
+    });
   });
 
   it('conserva el QR vigente cuando otra pantalla ya hizo la renovación', async () => {
@@ -164,9 +214,34 @@ describe('Permisos individuales de visita', () => {
       const foraneo = turista('foraneo');
       const permisos = new Map<string, { venceEn: Date }>();
       const visitas = new Map<string, { id: string; verificadaEn: Date }>();
+      const id2 = 'b2345678-1234-1234-1234-1234567890ab';
+      const texto2 = `munay:visita:${id2}`;
+      const codigo2 = {
+        id: id2,
+        destino: lugar,
+        usadoEn: null,
+        anuladoEn: null,
+        venceEn: new Date(inicio.getTime() + 60_000),
+      };
+      const idExpirado = 'c2345678-1234-1234-1234-1234567890ab';
+      const expirado = {
+        id: idExpirado,
+        destino: lugar,
+        usadoEn: null,
+        anuladoEn: null,
+        venceEn: new Date(inicio.getTime() + 50_000),
+      };
       const codigos = {
-        findUnique: vi.fn().mockResolvedValue(codigo),
-        update: vi.fn(),
+        findUnique: vi.fn().mockImplementation(({ where }: { where: { id: string } }) => {
+          if (where.id === id) return Promise.resolve(codigo);
+          if (where.id === id2) return Promise.resolve(codigo2);
+          if (where.id === idExpirado) return Promise.resolve(expirado);
+          return Promise.resolve(null);
+        }),
+        update: vi.fn().mockImplementation(({ where, data }: { where: { id: string }; data: { usadoEn: Date } }) => {
+          if (where.id === id) Object.assign(codigo, data);
+          if (where.id === id2) Object.assign(codigo2, data);
+        }),
       };
       const crearVisita = vi.fn(
         ({ data }: { data: { usuarioId: string; verificadaEn: Date } }) => {
@@ -213,41 +288,53 @@ describe('Permisos individuales de visita', () => {
         cliente,
       } as unknown as ServicioPrisma);
 
-      for (const perfil of [primero, segundo, tercero]) {
-        await expect(
-          servicio.prepararVerificacion(perfil, texto),
-        ).resolves.toMatchObject({
-          estado: 'ubicacion',
-        });
-      }
+      // El primer visitante prepara y consume el QR descartable
+      await expect(
+        servicio.prepararVerificacion(primero, texto),
+      ).resolves.toMatchObject({
+        estado: 'ubicacion',
+      });
+      expect(codigo.usadoEn).toEqual(inicio);
+
+      // Si otro turista intenta usar el mismo QR, es rechazado
+      await expect(
+        servicio.prepararVerificacion(segundo, texto),
+      ).rejects.toThrow('Este QR ya fue usado');
+
       await expect(
         servicio.verificar(primero, texto, lugar.slug, ubicacion),
       ).resolves.toMatchObject({
         yaVerificada: false,
       });
-      vi.setSystemTime(new Date(inicio.getTime() + 75_000));
+
+      // El segundo visitante usa el nuevo QR generado automáticamente
       await expect(
-        servicio.prepararVerificacion(foraneo, texto),
-      ).rejects.toThrow('El QR expiró');
-      await expect(
-        servicio.verificar(foraneo, texto, lugar.slug, ubicacion),
-      ).rejects.toThrow('El permiso');
-      await expect(
-        servicio.prepararVerificacion(segundo, texto),
+        servicio.prepararVerificacion(segundo, texto2),
       ).resolves.toMatchObject({
         estado: 'ubicacion',
       });
       expect(permisos.get(segundo.id)?.venceEn).toEqual(
         new Date(inicio.getTime() + 300_000),
       );
+
+      vi.setSystemTime(new Date(inicio.getTime() + 75_000));
+      // Un foráneo intenta usar un QR viejo expirado
       await expect(
-        servicio.verificar(segundo, texto, lugar.slug, {
+        servicio.prepararVerificacion(foraneo, `munay:visita:${expirado.id}`),
+      ).rejects.toThrow('El QR expiró');
+
+      await expect(
+        servicio.verificar(foraneo, `munay:visita:${expirado.id}`, lugar.slug, ubicacion),
+      ).rejects.toThrow('El permiso');
+
+      await expect(
+        servicio.verificar(segundo, texto2, lugar.slug, {
           ...ubicacion,
           latitud: -6.8,
         }),
       ).rejects.toThrow('Acércate');
       await expect(
-        servicio.verificar(segundo, texto, lugar.slug, ubicacion),
+        servicio.verificar(segundo, texto2, lugar.slug, ubicacion),
       ).resolves.toMatchObject({
         yaVerificada: false,
       });
@@ -258,7 +345,7 @@ describe('Permisos individuales de visita', () => {
         servicio.verificar(tercero, texto, lugar.slug, ubicacion),
       ).rejects.toThrow('El permiso');
       await expect(
-        servicio.verificar(segundo, texto, lugar.slug, ubicacion),
+        servicio.verificar(segundo, texto2, lugar.slug, ubicacion),
       ).resolves.toMatchObject({
         yaVerificada: true,
       });
@@ -267,12 +354,15 @@ describe('Permisos individuales de visita', () => {
         2,
         expect.objectContaining({
           data: expect.objectContaining({
-            codigoId: id,
+            codigoId: id2,
             usuarioId: segundo.id,
           }),
         }),
       );
-      expect(codigos.update).not.toHaveBeenCalled();
+      expect(codigos.update).toHaveBeenCalledWith({
+        where: { id },
+        data: { usadoEn: expect.any(Date) },
+      });
     } finally {
       vi.useRealTimers();
     }
@@ -285,7 +375,13 @@ describe('Pantalla pública del QR', () => {
     const resultado = await servicio.consultarPantallaPublica(destino.slug);
     expect(cliente.destino.findFirst).toHaveBeenCalledWith({
       where: { slug: destino.slug, estadoEditorial: 'publicada' },
-      select: { id: true, nombre: true, slug: true },
+      select: {
+        id: true,
+        nombre: true,
+        slug: true,
+        imagenUrl: true,
+        informacion: true,
+      },
     });
     expect(resultado.codigo.id).toBe(vigente.id);
     expect(resultado).not.toHaveProperty('recientes');

@@ -80,6 +80,41 @@ export function datosBeneficio(valor: unknown) {
 export class BeneficiosService {
   constructor(private readonly prisma: ServicioPrisma) {}
 
+  async listarPublicosPorDestino(slug: string) {
+    const ahora = new Date();
+    const beneficios = await this.prisma.cliente.beneficio.findMany({
+      where: {
+        activo: true,
+        estado: 'publicado',
+        iniciaEn: { lte: ahora },
+        venceEn: { gt: ahora },
+        disponibles: { gt: 0 },
+        destino: { slug, estadoEditorial: 'publicada' },
+      },
+      select: {
+        id: true,
+        nombre: true,
+        categoria: true,
+        local: true,
+        condiciones: true,
+        horario: true,
+        costo: true,
+        disponibles: true,
+        tipo: true,
+        valor: true,
+        dias: true,
+        horaInicio: true,
+        horaFin: true,
+        reservaPrevia: true,
+        acumulable: true,
+        venceEn: true,
+      },
+      orderBy: [{ costo: 'asc' }, { creadoEn: 'desc' }],
+      take: 6,
+    });
+    return { beneficios };
+  }
+
   async listar(
     perfil: PerfilConRol,
     filtros: {

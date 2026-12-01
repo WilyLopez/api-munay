@@ -7,6 +7,7 @@ import {
   HttpCode,
   Param,
   Post,
+  Put,
   Query,
   Sse,
 } from '@nestjs/common';
@@ -26,8 +27,14 @@ export class VisitasController {
 
   @Get('pantalla/:slug')
   @Header('Cache-Control', 'no-store')
-  pantallaPublica(@Param('slug') slug: string) {
-    return this.visitas.consultarPantallaPublica(slug);
+  pantallaPublica(
+    @Param('slug') slug: string,
+    @Query('codigoId') codigoId?: string,
+  ) {
+    return this.visitas.consultarPantallaPublica(
+      slug,
+      typeof codigoId === 'string' ? codigoId : undefined,
+    );
   }
 
   @Get('administracion')
@@ -65,6 +72,17 @@ export class VisitasController {
       renovar === true,
       typeof codigoId === 'string' ? codigoId : undefined,
     );
+  }
+
+  @Put('administracion/:slug/config-3d')
+  @HttpCode(204)
+  async guardarConfig3d(
+    @Param('slug') slug: string,
+    @Body() config: unknown,
+    @Headers('authorization') autorizacion?: string,
+  ) {
+    const { perfil } = await this.autenticacion.validarSesion(autorizacion);
+    await this.visitas.guardarConfig3d(perfil, slug, config);
   }
 
   @Get('administracion/:slug/historial')

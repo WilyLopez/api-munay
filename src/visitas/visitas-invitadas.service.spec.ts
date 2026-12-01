@@ -32,7 +32,10 @@ function preparar() {
   const tx = {
     $queryRaw: vi.fn().mockResolvedValue([]),
     destino: { count: vi.fn().mockResolvedValue(1) },
-    codigoVisita: { findUnique: vi.fn().mockResolvedValue(codigo) },
+    codigoVisita: {
+      findUnique: vi.fn().mockResolvedValue(codigo),
+      update: vi.fn().mockResolvedValue(codigo),
+    },
     visitaInvitada: {
       findUnique: vi.fn().mockResolvedValue(invitada),
       update: vi.fn().mockResolvedValue(invitada),
