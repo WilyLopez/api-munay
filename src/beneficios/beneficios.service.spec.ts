@@ -416,3 +416,64 @@ it('un comprobante vencido nunca se entrega ni produce auditoría de entrega', a
   expect(tx.canjeBeneficio.update).not.toHaveBeenCalled();
   expect(tx.auditoriaBeneficio.create).not.toHaveBeenCalled();
 });
+
+it('permite al SuperAdmin aprobar y rechazar beneficios con motivo y bloquea al encargado', async () => {
+  const { servicio, tx } = preparar();
+  const superadmin = { id: '99999999-9999-4999-8999-999999999999', rol: 'SUPER_ADMIN' } as const;
+  tx.beneficio.findFirst.mockResolvedValue({
+    ...oferta,
+    activo: false,
+    estado: 'pendiente',
+    destino: { estadoEditorial: 'publicada' },
+  });
+  await expect(
+    servicio.cambiarEstado(encargado, beneficioId, 'aprobar', 1),
+  ).rejects.toThrow('SuperAdmin');
+
+  await servicio.cambiarEstado(superadmin, beneficioId, 'aprobar', 1);
+  expect(tx.beneficio.update).toHaveBeenCalledWith({
+    where: { id: beneficioId },
+    data: expect.objectContaining({
+      activo: true,
+      estado: 'publicado',
+      aprobadoRevision: 2,
+    }),
+  });
+
+  await servicio.cambiarEstado(superadmin, beneficioId, 'rechazar', 1, 'Falta precisar horario');
+  expect(tx.beneficio.update).toHaveBeenCalledWith({
+    where: { id: beneficioId },
+    data: expect.objectContaining({
+      activo: false,
+      estado: 'rechazado',
+      aprobadoRevision: null,
+    }),
+  });
+});
+
+it('permite ajustar cupos sin perder la aprobación vigente', async () => {
+  const { servicio, tx } = preparar();
+  tx.beneficio.findFirst.mockResolvedValue({
+    ...oferta,
+    estado: 'publicado',
+    aprobadoEn: new Date(),
+    aprobadoRevision: 1,
+    iniciaEn: new Date('2020-01-01'),
+  });
+  await servicio.ajustarCupos(encargado, beneficioId, {
+    disponibles: 25,
+    revision: 1,
+  });
+  expect(tx.beneficio.update).toHaveBeenCalledWith({
+    where: { id: beneficioId },
+    data: expect.objectContaining({
+      disponibles: 25,
+      aprobadoRevision: 2,
+    }),
+  });
+  expect(tx.auditoriaBeneficio.create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      data: expect.objectContaining({ accion: 'ajustar_cupos' }),
+    }),
+  );
+});
