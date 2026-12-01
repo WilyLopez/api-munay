@@ -87,6 +87,9 @@ export class PuntosService implements OnModuleInit, OnModuleDestroy {
         favoritos: number;
         fotos: number;
         respuestas: number;
+        canjesVigentes: number;
+        totalCanjes: number;
+        miembroDesde: Date | null;
         puntosPendientes: number;
         ranking: {
           nombre: string;
@@ -118,9 +121,12 @@ export class PuntosService implements OnModuleInit, OnModuleDestroy {
         (SELECT count(*)::int FROM munay.resenas WHERE usuario_id = ${usuarioId}::uuid AND retirada_en IS NULL) AS resenas,
         (SELECT count(*)::int FROM munay.favoritos f JOIN munay.destinos d ON d.id = f.destino_id WHERE f.usuario_id = ${usuarioId}::uuid AND d.estado_editorial = 'publicada') AS favoritos,
         (SELECT count(*)::int FROM munay.resenas WHERE usuario_id = ${usuarioId}::uuid AND retirada_en IS NULL AND foto_url IS NOT NULL) AS fotos,
-        (SELECT count(*)::int FROM munay.respuestas_resenas WHERE usuario_id = ${usuarioId}::uuid AND retirada_en IS NULL) AS respuestas,
+        (SELECT count(*)::int FROM munay.respuestas_resenas rr JOIN munay.resenas r ON r.id = rr.resena_id WHERE rr.usuario_id = ${usuarioId}::uuid AND rr.retirada_en IS NULL AND r.retirada_en IS NULL) AS respuestas,
+        (SELECT count(*)::int FROM munay.canjes_beneficios WHERE usuario_id = ${usuarioId}::uuid AND usado_en IS NULL AND vence_en > now()) AS "canjesVigentes",
+        (SELECT count(*)::int FROM munay.canjes_beneficios WHERE usuario_id = ${usuarioId}::uuid) AS "totalCanjes",
+        (SELECT creado_en FROM munay.usuarios WHERE id = ${usuarioId}::uuid) AS "miembroDesde",
         (SELECT coalesce(sum(10 + CASE WHEN r.foto_url IS NOT NULL AND r.selfie_declarada THEN 5 ELSE 0 END), 0)::int
-          FROM munay.resenas r WHERE r.usuario_id = ${usuarioId}::uuid AND r.retirada_en IS NULL
+          FROM munay.resenas r WHERE r.usuario_id = ${usuarioId}::uuid AND r.puntos_pendientes AND r.retirada_en IS NULL
           AND r.visita_id IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM munay.movimientos_puntos m WHERE m.resena_id = r.id AND m.tipo = 'acreditacion'
           )) AS "puntosPendientes",
@@ -181,7 +187,7 @@ export class PuntosService implements OnModuleInit, OnModuleDestroy {
     }
     if (seccion === 'respuestas') {
       const filas = await this.prisma.cliente.respuestaResena.findMany({
-        where: { usuarioId, retiradaEn: null },
+        where: { usuarioId, retiradaEn: null, resena: { retiradaEn: null } },
         ...paginacion,
         orderBy: [{ creadaEn: 'desc' }, { id: 'desc' }],
         select: {
