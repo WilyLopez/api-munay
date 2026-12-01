@@ -26,6 +26,12 @@ const destinoPublico = {
 const comprobante = {
   beneficio: { select: { destino: destinoPublico } },
 } as const;
+const categoriasValidas = [
+  'GASTRONOMIA',
+  'EXPERIENCIAS',
+  'RECUERDOS',
+  'ENTRADAS',
+];
 export function datosBeneficio(valor: unknown) {
   if (!valor || typeof valor !== 'object')
     throw new BadRequestException('Completa los datos del beneficio.');
@@ -41,7 +47,7 @@ export function datosBeneficio(valor: unknown) {
   };
   if (typeof datos.destinoId !== 'string' || !UUID.test(datos.destinoId))
     throw new BadRequestException('Selecciona un atractivo válido.');
-  if (!['GASTRONOMIA', 'EXPERIENCIAS'].includes(String(datos.categoria)))
+  if (!categoriasValidas.includes(String(datos.categoria)))
     throw new BadRequestException('Selecciona una categoría válida.');
   for (const campo of ['costo', 'disponibles'])
     if (
@@ -120,14 +126,25 @@ export class BeneficiosService {
         iniciaEn: { lte: new Date() },
         venceEn: { gt: new Date() },
       }),
-      ...(['GASTRONOMIA', 'EXPERIENCIAS'].includes(filtros.categoria ?? '') && {
+      ...(categoriasValidas.includes(filtros.categoria ?? '') && {
         categoria: filtros.categoria,
       }),
     };
     const [filas, total, movimientos, destinos] = await Promise.all([
       this.prisma.cliente.beneficio.findMany({
         where,
-        include: { destino: destinoPublico },
+        include: {
+          destino: destinoPublico,
+          ...(administracion && {
+            _count: { select: { canjes: true } },
+            auditorias: {
+              where: { accion: 'rechazar' },
+              orderBy: [{ creadaEn: 'desc' }, { id: 'desc' }],
+              take: 1,
+              select: { cambios: true },
+            },
+          }),
+        },
         orderBy:
           filtros.orden === 'costo'
             ? [{ costo: 'asc' }, { id: 'asc' }]
@@ -146,11 +163,45 @@ export class BeneficiosService {
         orderBy: { nombre: 'asc' },
       }),
     ]);
+    const entregadosPorBeneficio =
+      administracion && filas.length
+        ? await this.prisma.cliente.canjeBeneficio.groupBy({
+            by: ['beneficioId'],
+            where: {
+              beneficioId: { in: filas.map((f) => f.id) },
+              usadoEn: { not: null },
+            },
+            _count: { _all: true },
+          })
+        : [];
+    const mapaEntregados = new Map(
+      entregadosPorBeneficio.map((item) => [item.beneficioId, item._count._all]),
+    );
     return {
-      beneficios: filas.map((fila) => ({
-        ...fila,
-        estadoVista: estadoBeneficio(fila),
-      })),
+      beneficios: filas.map((fila) => {
+        const { _count, auditorias, ...resto } = fila as typeof fila & {
+          _count?: { canjes: number };
+          auditorias?: { cambios: unknown }[];
+        };
+        const ultimoRechazo =
+          resto.estado === 'rechazado' ? auditorias?.[0]?.cambios : null;
+        const motivoRechazo =
+          ultimoRechazo &&
+          typeof ultimoRechazo === 'object' &&
+          'motivo' in ultimoRechazo &&
+          typeof ultimoRechazo.motivo === 'string'
+            ? ultimoRechazo.motivo
+            : null;
+        return {
+          ...resto,
+          estadoVista: estadoBeneficio(resto),
+          ...(administracion && {
+            totalCanjes: _count?.canjes ?? 0,
+            canjesEntregados: mapaEntregados.get(resto.id) ?? 0,
+            motivoRechazo,
+          }),
+        };
+      }),
       total,
       hayMas: filtros.pagina * 12 < total,
       saldo: movimientos._sum.puntos ?? 0,
@@ -278,13 +329,31 @@ export class BeneficiosService {
     id: string,
     accion: unknown,
     revision: unknown,
+    motivo?: unknown,
   ) {
     const alcance = alcanceAdministrador(perfil);
+    const accionTexto = String(accion);
     if (
-      !['pausar', 'reanudar'].includes(String(accion)) ||
+      !['pausar', 'reanudar', 'aprobar', 'rechazar'].includes(accionTexto) ||
       !Number.isInteger(revision)
     )
       throw new BadRequestException('La acción no es válida.');
+    if (
+      ['aprobar', 'rechazar'].includes(accionTexto) &&
+      perfil.rol !== 'SUPER_ADMIN'
+    )
+      throw new ForbiddenException(
+        'Solo el SuperAdmin puede aprobar o rechazar beneficios.',
+      );
+    const motivoLimpio =
+      typeof motivo === 'string' ? motivo.trim() : '';
+    if (
+      accionTexto === 'rechazar' &&
+      (motivoLimpio.length < 5 || motivoLimpio.length > 500)
+    )
+      throw new BadRequestException(
+        'Indica un motivo de rechazo entre 5 y 500 caracteres.',
+      );
     return this.prisma.cliente.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM munay.beneficios WHERE id = ${id}::uuid FOR UPDATE`;
       const oferta = await tx.beneficio.findFirst({
@@ -299,43 +368,143 @@ export class BeneficiosService {
         throw new ConflictException(
           'La oferta cambió. Actualiza antes de continuar.',
         );
-      const reanudar = accion === 'reanudar';
-      if (
-        reanudar &&
-        (oferta.aprobadoRevision !== oferta.revision || !oferta.aprobadoEn)
-      )
-        throw new ForbiddenException(
-          'El SuperAdmin debe aprobar esta versión antes de publicarla.',
-        );
-      if (
-        reanudar &&
-        (oferta.venceEn <= new Date() ||
-          oferta.destino.estadoEditorial !== 'publicada')
-      )
-        throw new BadRequestException(
-          'Revisa la vigencia y la publicación del atractivo antes de reanudar.',
-        );
+      if (accionTexto === 'aprobar' || accionTexto === 'reanudar') {
+        if (
+          accionTexto === 'reanudar' &&
+          (oferta.aprobadoRevision !== oferta.revision || !oferta.aprobadoEn)
+        )
+          throw new ForbiddenException(
+            'El SuperAdmin debe aprobar esta versión antes de publicarla.',
+          );
+        if (
+          oferta.venceEn <= new Date() ||
+          oferta.destino.estadoEditorial !== 'publicada'
+        )
+          throw new BadRequestException(
+            'Revisa la vigencia y la publicación del atractivo antes de publicar.',
+          );
+      }
+      const nuevoEstado =
+        accionTexto === 'aprobar' || accionTexto === 'reanudar'
+          ? 'publicado'
+          : accionTexto === 'rechazar'
+            ? 'rechazado'
+            : 'pausado';
+      const activo = nuevoEstado === 'publicado';
       await tx.beneficio.update({
         where: { id },
         data: {
-          activo: reanudar,
-          estado: reanudar ? 'publicado' : 'pausado',
+          activo,
+          estado: nuevoEstado,
           revision: { increment: 1 },
-          aprobadoRevision:
-            oferta.aprobadoRevision === oferta.revision
-              ? oferta.revision + 1
-              : oferta.aprobadoRevision,
+          ...(accionTexto === 'aprobar'
+            ? {
+                aprobadoEn: new Date(),
+                aprobadoRevision: oferta.revision + 1,
+              }
+            : accionTexto === 'rechazar'
+              ? {
+                  aprobadoEn: null,
+                  aprobadoRevision: null,
+                }
+              : {
+                  aprobadoRevision:
+                    oferta.aprobadoRevision === oferta.revision
+                      ? oferta.revision + 1
+                      : oferta.aprobadoRevision,
+                }),
         },
       });
       await tx.auditoriaBeneficio.create({
         data: {
           beneficioId: id,
           actorId: perfil.id,
-          accion: reanudar ? 'reanudar' : 'pausar',
+          accion: accionTexto,
           cambios: {
             antes: oferta.estado,
-            despues: reanudar ? 'publicado' : 'pausado',
+            despues: nuevoEstado,
             revision: oferta.revision,
+            ...(accionTexto === 'rechazar' ? { motivo: motivoLimpio } : {}),
+          },
+        },
+      });
+      return { id };
+    });
+  }
+
+  async ajustarCupos(perfil: PerfilConRol, id: string, valor: unknown) {
+    if (!valor || typeof valor !== 'object')
+      throw new BadRequestException('Completa los datos para ajustar cupos.');
+    const datos = valor as Record<string, unknown>;
+    if (
+      typeof datos.disponibles !== 'number' ||
+      !Number.isInteger(datos.disponibles) ||
+      datos.disponibles < 0 ||
+      datos.disponibles > 1000000 ||
+      !Number.isInteger(datos.revision)
+    )
+      throw new BadRequestException('Indica una cantidad de cupos válida.');
+    let nuevaVigencia: Date | undefined;
+    if (datos.venceEn !== undefined && datos.venceEn !== null && datos.venceEn !== '') {
+      nuevaVigencia = new Date(
+        typeof datos.venceEn === 'string' ? datos.venceEn : '',
+      );
+      if (
+        !Number.isFinite(nuevaVigencia.getTime()) ||
+        nuevaVigencia <= new Date()
+      )
+        throw new BadRequestException('La nueva vigencia debe ser futura.');
+    }
+    const alcance = alcanceAdministrador(perfil);
+    return this.prisma.cliente.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM munay.beneficios WHERE id = ${id}::uuid FOR UPDATE`;
+      const oferta = await tx.beneficio.findFirst({
+        where: { id, destino: alcance },
+      });
+      if (!oferta)
+        throw new NotFoundException(
+          'El beneficio no está disponible para tu cuenta.',
+        );
+      if (oferta.revision !== datos.revision)
+        throw new ConflictException(
+          'La oferta cambió mientras editabas. Actualiza antes de continuar.',
+        );
+      if (
+        !oferta.aprobadoEn ||
+        oferta.aprobadoRevision !== oferta.revision ||
+        !['publicado', 'pausado'].includes(oferta.estado)
+      )
+        throw new BadRequestException(
+          'Solo puedes ajustar cupos rápidamente en ofertas ya aprobadas.',
+        );
+      if (nuevaVigencia && nuevaVigencia <= oferta.iniciaEn)
+        throw new BadRequestException(
+          'El vencimiento debe ser posterior a la fecha de inicio.',
+        );
+      const venceFinal = nuevaVigencia ?? oferta.venceEn;
+      await tx.beneficio.update({
+        where: { id },
+        data: {
+          disponibles: datos.disponibles as number,
+          venceEn: venceFinal,
+          revision: { increment: 1 },
+          aprobadoRevision: oferta.revision + 1,
+        },
+      });
+      await tx.auditoriaBeneficio.create({
+        data: {
+          beneficioId: id,
+          actorId: perfil.id,
+          accion: 'ajustar_cupos',
+          cambios: {
+            antes: {
+              disponibles: oferta.disponibles,
+              venceEn: oferta.venceEn.toISOString(),
+            },
+            despues: {
+              disponibles: datos.disponibles as number,
+              venceEn: venceFinal.toISOString(),
+            },
           },
         },
       });
@@ -529,25 +698,29 @@ export class BeneficiosService {
   async indicadores(perfil: PerfilConRol) {
     const alcance = alcanceAdministrador(perfil);
     const destino = { destino: alcance };
-    const [activos, pendientes, entregados, totalCanjes] = await Promise.all([
-      this.prisma.cliente.beneficio.count({
-        where: { ...destino, ...filtroEstado('publicado') },
-      }),
-      this.prisma.cliente.canjeBeneficio.count({
-        where: {
-          beneficio: destino,
-          usadoEn: null,
-          venceEn: { gt: new Date() },
-        },
-      }),
-      this.prisma.cliente.canjeBeneficio.count({
-        where: { beneficio: destino, usadoEn: { not: null } },
-      }),
-      this.prisma.cliente.canjeBeneficio.count({
-        where: { beneficio: destino },
-      }),
-    ]);
-    return { activos, pendientes, entregados, totalCanjes };
+    const [activos, pendientes, entregados, totalCanjes, porAprobar] =
+      await Promise.all([
+        this.prisma.cliente.beneficio.count({
+          where: { ...destino, ...filtroEstado('publicado') },
+        }),
+        this.prisma.cliente.canjeBeneficio.count({
+          where: {
+            beneficio: destino,
+            usadoEn: null,
+            venceEn: { gt: new Date() },
+          },
+        }),
+        this.prisma.cliente.canjeBeneficio.count({
+          where: { beneficio: destino, usadoEn: { not: null } },
+        }),
+        this.prisma.cliente.canjeBeneficio.count({
+          where: { beneficio: destino },
+        }),
+        this.prisma.cliente.beneficio.count({
+          where: { ...destino, ...filtroEstado('pendiente') },
+        }),
+      ]);
+    return { activos, pendientes, entregados, totalCanjes, porAprobar };
   }
 
   async canjesRecibidos(
@@ -555,10 +728,12 @@ export class BeneficiosService {
     pagina: number,
     estado?: string,
     buscar?: string,
+    beneficioId?: string,
   ) {
     const alcance = alcanceAdministrador(perfil);
     const where: Prisma.CanjeBeneficioWhereInput = {
       beneficio: { destino: alcance },
+      ...(beneficioId && UUID.test(beneficioId) && { beneficioId }),
       ...(estado === 'vigentes' && {
         usadoEn: null,
         venceEn: { gt: new Date() },
@@ -572,6 +747,14 @@ export class BeneficiosService {
         OR: [
           { nombre: { contains: buscar.slice(0, 120), mode: 'insensitive' } },
           { codigo: { endsWith: buscar.slice(0, 32).toUpperCase() } },
+          {
+            usuario: {
+              nombreCompleto: {
+                contains: buscar.slice(0, 120),
+                mode: 'insensitive',
+              },
+            },
+          },
         ],
       }),
     };
@@ -664,7 +847,10 @@ export class BeneficiosService {
       await tx.$queryRaw`SELECT id FROM munay.canjes_beneficios WHERE codigo = ${codigo} FOR UPDATE`;
       const canje = await tx.canjeBeneficio.findFirst({
         where: { codigo, beneficio: { destino: alcance } },
-        include: comprobante,
+        include: {
+          ...comprobante,
+          usuario: { select: { nombreCompleto: true } },
+        },
       });
       if (!canje)
         throw new NotFoundException(
@@ -696,12 +882,18 @@ export class BeneficiosService {
           },
         });
       }
+      const titular =
+        (canje as { usuario?: { nombreCompleto?: string } }).usuario
+          ?.nombreCompleto ?? null;
       return {
         nombre: canje.nombre,
         local: canje.local,
         condiciones: canje.condiciones,
         detalle: canje.detalle,
         venceEn: canje.venceEn,
+        creadoEn: canje.creadoEn,
+        costo: canje.costo,
+        titular,
         estado: confirmar ? 'usado' : 'disponible',
         puedeEntregar: !confirmar && aviso === null,
         aviso,

@@ -107,10 +107,18 @@ export class AutenticacionService {
   ) {
     const { perfil } = await this.validarSesion(autorizacion);
     if (perfil.rol !== rol) throw new ForbiddenException();
-    const nombreCompleto = typeof entrada === 'string' ? entrada.trim() : '';
-    if (nombreCompleto.length < 2 || nombreCompleto.length > 120) {
+    const nombreCompleto =
+      typeof entrada === 'string'
+        ? entrada.trim().replace(/\s+/g, ' ')
+        : '';
+    if (
+      nombreCompleto.length < 2 ||
+      nombreCompleto.length > 120 ||
+      !/\p{L}/u.test(nombreCompleto) ||
+      /[\p{C}]/u.test(nombreCompleto)
+    ) {
       throw new BadRequestException(
-        'El nombre debe tener entre 2 y 120 caracteres.',
+        'El nombre debe tener entre 2 y 120 caracteres válidos.',
       );
     }
     if (nombreCompleto === perfil.nombreCompleto) return;

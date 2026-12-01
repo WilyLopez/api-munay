@@ -20,6 +20,9 @@ describe('Configuración de beneficios', () => {
         vence,
       ),
     ).toMatchObject({ tipo: 'IMPORTE', valor: 2500, consumoMinimo: 5000 });
+    expect(
+      configuracionBeneficio({ tipo: 'OBSEQUIO', costo: 30 }, vence),
+    ).toMatchObject({ tipo: 'OBSEQUIO', valor: null });
   });
   it.each([
     { tipo: 'PORCENTAJE', valor: 101 },
@@ -59,6 +62,9 @@ describe('Configuración de beneficios', () => {
       activo: true,
       iniciaEn: { lte: ahora },
       disponibles: { gt: 0 },
+    });
+    expect(filtroEstado('rechazado', ahora)).toMatchObject({
+      estado: 'rechazado',
     });
   });
   it('aplica los días y horarios de Perú al entregar el comprobante', () => {

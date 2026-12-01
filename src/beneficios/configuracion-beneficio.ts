@@ -8,7 +8,9 @@ export function configuracionBeneficio(
   const tipo = datos.tipo ?? 'EXPERIENCIA';
   if (
     typeof tipo !== 'string' ||
-    !['PORCENTAJE', 'IMPORTE', 'ENTRADA', 'EXPERIENCIA'].includes(tipo)
+    !['PORCENTAJE', 'IMPORTE', 'ENTRADA', 'EXPERIENCIA', 'OBSEQUIO'].includes(
+      tipo,
+    )
   )
     throw new BadRequestException('Selecciona un tipo de beneficio válido.');
   const valor = ['PORCENTAJE', 'IMPORTE'].includes(tipo) ? datos.valor : null;
@@ -123,7 +125,7 @@ export function filtroEstado(
   ahora = new Date(),
 ): Prisma.BeneficioWhereInput {
   if (estado === 'vencido') return { venceEn: { lte: ahora } };
-  if (['borrador', 'pendiente', 'pausado'].includes(estado ?? ''))
+  if (['borrador', 'pendiente', 'pausado', 'rechazado'].includes(estado ?? ''))
     return { estado, venceEn: { gt: ahora } };
   if (estado === 'agotado')
     return { activo: true, disponibles: 0, venceEn: { gt: ahora } };
