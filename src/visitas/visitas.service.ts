@@ -15,7 +15,29 @@ import { ServicioPrisma } from '../prisma/prisma.service.js';
 import { RADIO_VISITA_METROS, validarGeocerca } from './geocerca.js';
 
 export const VIGENCIA_MS = 15 * 60_000;
+export const DURACION_QR_MIN_SEG = 10;
+export const DURACION_QR_MAX_SEG = 86_400;
 export const VIGENCIA_PERMISO_MS = 5 * 60_000;
+
+export function resolverVigenciaQrMs(informacion: unknown): number {
+  if (
+    informacion &&
+    typeof informacion === 'object' &&
+    !Array.isArray(informacion)
+  ) {
+    const raw = Number(
+      (informacion as Record<string, unknown>).duracionQrSegundos,
+    );
+    if (Number.isFinite(raw) && raw >= DURACION_QR_MIN_SEG) {
+      const seg = Math.min(
+        DURACION_QR_MAX_SEG,
+        Math.max(DURACION_QR_MIN_SEG, Math.round(raw)),
+      );
+      return seg * 1000;
+    }
+  }
+  return VIGENCIA_MS;
+}
 const PREFIJO = 'munay:visita:';
 const FORMATO_CODIGO =
   /^munay:visita:([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
@@ -102,6 +124,7 @@ export class VisitasService {
       destino.id,
       renovar,
       codigoId,
+      resolverVigenciaQrMs(destino.informacion),
     );
 
     const fechaLima = new Intl.DateTimeFormat('sv-SE', {
@@ -140,6 +163,7 @@ export class VisitasService {
     destinoId: string,
     renovar: boolean,
     codigoId?: string,
+    vigenciaMs: number = VIGENCIA_MS,
   ) {
     return this.prisma.cliente.$transaction(async (transaccion) => {
       await bloquearDestino(transaccion, destinoId);
@@ -169,7 +193,7 @@ export class VisitasService {
         data: {
           destinoId: destinoId,
           creadoEn: ahora,
-          venceEn: new Date(ahora.getTime() + VIGENCIA_MS),
+          venceEn: new Date(ahora.getTime() + vigenciaMs),
         },
       });
     });
@@ -186,6 +210,7 @@ export class VisitasService {
       destino.id,
       Boolean(codigoId),
       codigoId,
+      resolverVigenciaQrMs(destino.informacion),
     );
     return {
       destino,
@@ -496,14 +521,20 @@ export class VisitasService {
         ? (actual.informacion as Record<string, unknown>)
         : {};
     const camposPermitidos = [
+      'qrId3d',
       'tituloQr3d',
       'propositoQr3d',
       'enlaceQr3d',
       'imagen3dUrl',
       'modelo3dUrl',
+      'sinMaqueta3d',
+      'fondo3dModo',
+      'fondo3dUrl',
+      'fondo3dOscuridad',
       'estilo3d',
       'color3d',
       'estrategia3d',
+      'duracionQrSegundos',
       'luzPreset',
       'sunAzimuth',
       'sunElevation',
@@ -517,21 +548,156 @@ export class VisitasService {
         const val = config[clave];
         if (val === null || val === '') {
           delete nuevaInfo[clave];
+        } else if (typeof val === 'boolean') {
+          nuevaInfo[clave] = val;
         } else if (typeof val === 'number') {
-          nuevaInfo[clave] = Number.isFinite(val) ? val : 0;
+          if (clave === 'duracionQrSegundos') {
+            if (Number.isFinite(val) && val >= DURACION_QR_MIN_SEG) {
+              nuevaInfo[clave] = Math.min(
+                DURACION_QR_MAX_SEG,
+                Math.max(DURACION_QR_MIN_SEG, Math.round(val)),
+              );
+            }
+          } else {
+            nuevaInfo[clave] = Number.isFinite(val) ? val : 0;
+          }
         } else if (typeof val === 'string') {
           const num = Number(val);
-          if (['sunAzimuth', 'sunElevation', 'sunIntensity', 'ambientIntensity', 'exposure'].includes(clave) && !isNaN(num)) {
-            nuevaInfo[clave] = num;
+          if (
+            [
+              'duracionQrSegundos',
+              'fondo3dOscuridad',
+              'sunAzimuth',
+              'sunElevation',
+              'sunIntensity',
+              'ambientIntensity',
+              'exposure',
+            ].includes(clave) &&
+            !isNaN(num)
+          ) {
+            if (clave === 'duracionQrSegundos') {
+              if (Number.isFinite(num) && num >= DURACION_QR_MIN_SEG) {
+                nuevaInfo[clave] = Math.min(
+                  DURACION_QR_MAX_SEG,
+                  Math.max(DURACION_QR_MIN_SEG, Math.round(num)),
+                );
+              }
+            } else {
+              nuevaInfo[clave] = num;
+            }
           } else {
             nuevaInfo[clave] = val.trim().slice(0, 1000);
           }
         }
       }
     }
+    if (config.viewerConfig3d !== undefined) {
+      if (config.viewerConfig3d === null) {
+        delete nuevaInfo.viewerConfig3d;
+      } else if (
+        typeof config.viewerConfig3d === 'object' &&
+        !Array.isArray(config.viewerConfig3d)
+      ) {
+        nuevaInfo.viewerConfig3d = sanitizarViewerConfig3d(
+          config.viewerConfig3d as Record<string, unknown>,
+        );
+      }
+    }
     await this.prisma.cliente.destino.update({
       where: { id: destino.id },
       data: { informacion: nuevaInfo as Prisma.InputJsonObject },
     });
+
+    const vigenciaPrevia = resolverVigenciaQrMs(infoActual);
+    const vigenciaNueva = resolverVigenciaQrMs(nuevaInfo);
+    if (
+      vigenciaPrevia !== vigenciaNueva &&
+      typeof this.prisma.cliente.codigoVisita?.updateMany === 'function'
+    ) {
+      await this.prisma.cliente.codigoVisita.updateMany({
+        where: {
+          destinoId: destino.id,
+          usadoEn: null,
+          anuladoEn: null,
+        },
+        data: { anuladoEn: new Date() },
+      });
+    }
   }
+}
+
+function sanitizarViewerConfig3d(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const resultado: Record<string, unknown> = {};
+  const cadenasPermitidas = [
+    'mode',
+    'preset',
+    'sunMode',
+    'fixSrgb',
+    'edgeMode',
+    'backgroundPreset',
+    'backgroundColor',
+    'cameraMode',
+    'uiTheme',
+    'accentColor',
+    'surfaceColor',
+    'textColor',
+    'qrRevealStyle',
+  ] as const;
+  const numerosPermitidos = [
+    'exposure',
+    'sunAzimuth',
+    'sunElevation',
+    'sunIntensity',
+    'ambientIntensity',
+    'colorBoost',
+  ] as const;
+  const booleanosPermitidos = [
+    'showTotem',
+    'autoRotate',
+    'showToolbar',
+    'showHint',
+  ] as const;
+
+  for (const clave of cadenasPermitidas) {
+    const val = raw[clave];
+    if (val === null) {
+      resultado[clave] = null;
+    } else if (typeof val === 'string') {
+      const limpio = val.trim().slice(0, 64);
+      if (limpio) resultado[clave] = limpio;
+    }
+  }
+  for (const clave of numerosPermitidos) {
+    const num = Number(raw[clave]);
+    if (Number.isFinite(num)) resultado[clave] = num;
+  }
+  for (const clave of booleanosPermitidos) {
+    if (typeof raw[clave] === 'boolean') resultado[clave] = raw[clave];
+  }
+
+  const pose = raw.cameraPose;
+  if (pose === null) {
+    resultado.cameraPose = null;
+  } else if (pose && typeof pose === 'object' && !Array.isArray(pose)) {
+    const p = pose as Record<string, unknown>;
+    const pos = Array.isArray(p.position) ? p.position.map(Number) : null;
+    const tgt = Array.isArray(p.target) ? p.target.map(Number) : null;
+    if (
+      pos &&
+      pos.length === 3 &&
+      pos.every(Number.isFinite) &&
+      tgt &&
+      tgt.length === 3 &&
+      tgt.every(Number.isFinite)
+    ) {
+      const pivotRotY = Number.isFinite(Number(p.pivotRotY))
+        ? Number(p.pivotRotY)
+        : 0;
+      resultado.cameraPose = { position: pos, target: tgt, pivotRotY };
+    }
+  }
+
+  return resultado;
 }

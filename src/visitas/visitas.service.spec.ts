@@ -55,6 +55,56 @@ describe('Renovación del QR del destino', () => {
     expect(venceEn.getTime() - creadoEn.getTime()).toBe(VIGENCIA_MS);
   });
 
+  it('respeta duracionQrSegundos configurada en el destino y renueva códigos sin escanear al cambiarla', async () => {
+    const codigos = {
+      findFirst: vi.fn().mockResolvedValue(null),
+      update: vi.fn(),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      create: vi.fn().mockImplementation(({ data }: { data: { creadoEn: Date; venceEn: Date } }) => ({
+        id: 'qr-custom-duracion',
+        ...data,
+      })),
+    };
+    const cliente = {
+      destino: {
+        findFirst: vi.fn().mockResolvedValue({
+          ...destino,
+          informacion: { duracionQrSegundos: 45 },
+        }),
+        findUnique: vi.fn().mockResolvedValue({
+          informacion: { duracionQrSegundos: 900 },
+        }),
+        update: vi.fn().mockResolvedValue({}),
+        count: vi.fn().mockResolvedValue(1),
+      },
+      codigoVisita: codigos,
+      visitaVerificada: {
+        findMany: vi.fn().mockResolvedValue([]),
+        count: vi.fn().mockResolvedValue(0),
+      },
+      $transaction: <T>(accion: (tx: unknown) => Promise<T>) =>
+        accion({ $queryRaw: vi.fn(), codigoVisita: codigos }),
+    };
+    const servicio = new VisitasService({ cliente } as unknown as ServicioPrisma);
+    await servicio.sincronizar(encargado, destino.slug, false);
+    const creado = codigos.create.mock.calls[0][0].data;
+    expect(creado.venceEn.getTime() - creado.creadoEn.getTime()).toBe(45_000);
+
+    await servicio.guardarConfig3d(encargado, destino.slug, {
+      duracionQrSegundos: 60,
+    });
+    expect(cliente.destino.update).toHaveBeenCalledWith({
+      where: { id: destino.id },
+      data: {
+        informacion: expect.objectContaining({ duracionQrSegundos: 60 }),
+      },
+    });
+    expect(codigos.updateMany).toHaveBeenCalledWith({
+      where: { destinoId: destino.id, usadoEn: null, anuladoEn: null },
+      data: { anuladoEn: expect.any(Date) },
+    });
+  });
+
   it('conserva el QR vigente cuando otra pantalla ya hizo la renovación', async () => {
     const { servicio, codigos, vigente } = prepararServicio();
     const resultado = await servicio.sincronizar(

@@ -201,6 +201,43 @@ export class DestinosService {
           );
     const informacionValidada =
       informacion === undefined ? undefined : validarInformacion(informacion);
+    const infoActualObj =
+      actual.informacion &&
+      typeof actual.informacion === 'object' &&
+      !Array.isArray(actual.informacion)
+        ? (actual.informacion as Record<string, unknown>)
+        : {};
+    const claves3dPreservadas = [
+      'qrId3d',
+      'viewerConfig3d',
+      'tituloQr3d',
+      'propositoQr3d',
+      'enlaceQr3d',
+      'imagen3dUrl',
+      'modelo3dUrl',
+      'sinMaqueta3d',
+      'fondo3dModo',
+      'fondo3dUrl',
+      'fondo3dOscuridad',
+      'estilo3d',
+      'color3d',
+      'estrategia3d',
+      'duracionQrSegundos',
+      'luzPreset',
+      'sunAzimuth',
+      'sunElevation',
+      'sunIntensity',
+      'ambientIntensity',
+      'exposure',
+    ] as const;
+    if (informacionValidada) {
+      const destinoInfo = informacionValidada as Record<string, unknown>;
+      for (const clave of claves3dPreservadas) {
+        if (destinoInfo[clave] === undefined && infoActualObj[clave] !== undefined) {
+          destinoInfo[clave] = infoActualObj[clave];
+        }
+      }
+    }
     const informacionFinal =
       informacionValidada ?? validarInformacion(actual.informacion);
     const publicable =
