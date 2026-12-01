@@ -71,6 +71,7 @@ export class BeneficiosController {
     @Query('pagina') pagina?: string,
     @Query('estado') estado?: string,
     @Query('buscar') buscar?: string,
+    @Query('beneficioId') beneficioId?: string,
   ) {
     const { perfil } = await this.auth.validarSesion(token);
     return this.beneficios.canjesRecibidos(
@@ -78,6 +79,7 @@ export class BeneficiosController {
       paginaValida(pagina),
       estado,
       buscar,
+      beneficioId,
     );
   }
 
@@ -98,9 +100,19 @@ export class BeneficiosController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body('accion') accion: unknown,
     @Body('revision') revision: unknown,
+    @Body('motivo') motivo?: unknown,
   ) {
     const { perfil } = await this.auth.validarSesion(token);
-    return this.beneficios.cambiarEstado(perfil, id, accion, revision);
+    return this.beneficios.cambiarEstado(perfil, id, accion, revision, motivo);
+  }
+  @Put('administracion/:id/cupos')
+  async ajustarCupos(
+    @Headers('authorization') token: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() datos: unknown,
+  ) {
+    const { perfil } = await this.auth.validarSesion(token);
+    return this.beneficios.ajustarCupos(perfil, id, datos);
   }
   @Post('administracion')
   async crear(@Headers('authorization') token: string, @Body() datos: unknown) {
